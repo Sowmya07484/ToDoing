@@ -4,15 +4,16 @@ import { Battle, DirectionPad, type BattleHandle, type BattleStatus } from './Ba
 import { Heading, MissionBadge } from './Shared'
 import { directionNames, distractions, formatTime, missions, potions, type GameState, type Potion } from '../game/data'
 
-export function BattleScreen({state,onWin,onLeave,onConsume}:{state:GameState;onWin:(seconds:number)=>void;onLeave:()=>void;onConsume:(p:Potion)=>void}) {
+export function BattleScreen({state,onWin,onLose,onLeave,onConsume}:{state:GameState;onWin:(seconds:number)=>void;onLose?:(score:number)=>void;onLeave:()=>void;onConsume:(p:Potion)=>void}) {
   const mission=missions[state.active]
   const ref=useRef<BattleHandle>(null)
+  const hitsRef=useRef(0)
   const [status,setStatus]=useState<BattleStatus>({hp:3,hits:0,target:mission.sequence[0],elapsed:0,remaining:5,shield:false,focused:false})
   const [lost,setLost]=useState(false)
   const [attempt,setAttempt]=useState(0)
   const [notice,setNotice]=useState('')
   const retry=()=>{
-    setLost(false);setAttempt(a=>a+1);setNotice('')
+    setLost(false);setAttempt(a=>a+1);setNotice('');hitsRef.current=0
     setStatus({hp:3,hits:0,target:mission.sequence[0],elapsed:0,remaining:5,shield:false,focused:false})
   }
   const usePotion=(p:Potion)=>{
@@ -43,7 +44,7 @@ export function BattleScreen({state,onWin,onLeave,onConsume}:{state:GameState;on
       </div>
       <div className="arena-stage">
         <Battle key={attempt} ref={ref} mission={state.active} skin={state.skin} outfit={state.outfit} world={Math.floor((state.day-1)/7)}
-          onStatus={setStatus} onWin={onWin} onLose={()=>setLost(true)}/>
+          onStatus={next=>{hitsRef.current=next.hits;setStatus(next)}} onWin={onWin} onLose={()=>{setLost(true);onLose?.(hitsRef.current)}}/>
         {lost&&<div className="loss-overlay"><h2>Try again</h2><p>Your hearts ran out. Your commitment is still waiting.</p>
           <button className="primary" onClick={retry}>Retry battle</button></div>}
       </div>
