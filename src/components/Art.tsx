@@ -44,17 +44,38 @@ export function WorldScene({skin=0,outfit='Wayfarer',world=0,hero=true}: {skin?:
   const ref=useRef<HTMLCanvasElement>(null)
   useEffect(()=>{
     const c=ref.current?.getContext('2d'); if(!c) return
+    const backdrop=document.createElement('canvas')
+    backdrop.width=400; backdrop.height=260
+    const backdropContext=backdrop.getContext('2d')
+    if(!backdropContext) return
+    paintWorld(backdropContext,0,world)
+    const motion=window.matchMedia('(prefers-reduced-motion: reduce)')
     let frame=0, id=0, last=0
     const draw=(time:number)=>{
       if(time-last>85 || frame===0) {
-        paintWorld(c,frame,world)
+        c.drawImage(backdrop,0,0)
+        if(!motion.matches) {
+          for(let i=0;i<12;i++) {
+            const x=25+(i*47)%350+Math.sin(frame/18+i)*3
+            const y=146+(i*29)%75+Math.cos(frame/15+i)*2
+            c.fillStyle=i%2?'#f5d997':'#d9b9de'
+            c.globalAlpha=.5+Math.sin(frame/9+i)*.3
+            c.fillRect(Math.round(x),Math.round(y),2,2)
+          }
+          c.globalAlpha=1
+        }
         if(hero) paintHero(c,skin,outfit,173,147+Math.round(Math.sin(frame/12)),1.75)
         frame++; last=time
       }
+      if(!motion.matches) id=requestAnimationFrame(draw)
+    }
+    const onMotionChange=()=>{
+      cancelAnimationFrame(id); frame=0; last=0
       id=requestAnimationFrame(draw)
     }
     id=requestAnimationFrame(draw)
-    return ()=>cancelAnimationFrame(id)
+    motion.addEventListener('change',onMotionChange)
+    return ()=>{cancelAnimationFrame(id); motion.removeEventListener('change',onMotionChange)}
   },[skin,outfit,world,hero])
   return <canvas ref={ref} width={400} height={260} className="world-canvas pixel" aria-label="Pixel art fantasy valley with a castle and a hero"/>
 }
