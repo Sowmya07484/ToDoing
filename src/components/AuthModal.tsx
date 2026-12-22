@@ -155,9 +155,8 @@ export function AuthModal({
         ) : !configured ? (
           <div className="auth-stack">
             <p className="muted">
-              Supabase environment variables are not configured yet (`VITE_SUPABASE_URL` and
-              `VITE_SUPABASE_ANON_KEY`). The game is running in Guest Mode with localStorage
-              persistence.
+              Cloud sync is not configured. You can keep playing in guest mode with progress saved
+              on this device. See SUPABASE_SETUP.md to enable account sync.
             </p>
             <button type="button" className="primary" onClick={onClose}>
               Continue in guest mode

@@ -9,6 +9,7 @@ import { Journey, Store } from './components/Journey'
 import { initialState, loadState, missions, potions, shopOutfits, STORAGE_KEY, type GameState, type Potion } from './game/data'
 import type { Outfit } from './game/art'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
+import { loadGuestSnapshot, saveGuestSnapshot } from './lib/guestSave'
 import {
   fetchCloudState,
   formatActionError,
@@ -61,6 +62,7 @@ export default function App() {
 
   useEffect(()=>{
     try {localStorage.setItem(STORAGE_KEY,JSON.stringify(state))} catch { /* Storage may be unavailable. */ }
+    if(getLocalOwner()==='guest' && !userRef.current) saveGuestSnapshot(state)
   },[state])
 
   useEffect(()=>{window.scrollTo(0,0)},[state.phase,view])
@@ -70,6 +72,10 @@ export default function App() {
       handledUserRef.current=null
       setUser(null)
       setSyncStatus('guest')
+      if(getLocalOwner()!=='guest') {
+        setLocalOwner('guest')
+        setState(loadGuestSnapshot())
+      }
       return
     }
     const nextUser=session.user
@@ -81,7 +87,16 @@ export default function App() {
     setSyncError('')
     const localSnapshot=loadState()
     const owner=getLocalOwner()
-    const remote=await fetchCloudState(nextUser.id,localSnapshot)
+    if(owner==='guest') saveGuestSnapshot(localSnapshot)
+    let remote:Awaited<ReturnType<typeof fetchCloudState>>
+    try {
+      remote=await fetchCloudState(nextUser.id,localSnapshot)
+    } catch {
+      setSyncStatus('error')
+      setSyncError('Cloud sync unavailable. Your local save is still available.')
+      handledUserRef.current=null
+      return
+    }
     if(remote.error) {
       setSyncStatus('error')
       setSyncError('Cloud sync unavailable: '+remote.error+'. Playing from local backup.')
@@ -95,9 +110,10 @@ export default function App() {
         if(migrated.ok) {
           const refreshed=await fetchCloudState(nextUser.id,localSnapshot)
           setLocalOwner(nextUser.id)
-          setState(refreshed.state)
-          setSyncStatus('synced')
-          setAuthMessage('Local guest progress migrated to your account.')
+          setState(refreshed.error?localSnapshot:refreshed.state)
+          setSyncStatus(refreshed.error?'error':'synced')
+          if(refreshed.error) setSyncError('Progress was migrated, but the account save could not be refreshed. Your local backup was kept.')
+          else setAuthMessage('Local guest progress migrated to your account.')
           return
         }
       }
@@ -117,11 +133,17 @@ export default function App() {
   },[])
 
   useEffect(()=>{
-    if(!supabase) return
+    if(!supabase) {
+      if(getLocalOwner()!=='guest') {
+        setLocalOwner('guest')
+        setState(loadGuestSnapshot())
+      }
+      return
+    }
     let active=true
     void supabase.auth.getSession().then(({data})=>{
       if(active) void hydrateSession(data.session)
-    })
+    }).catch(()=>{if(active) setSyncError('Could not restore your account session. You can continue locally.')})
     const {data:{subscription}}=supabase.auth.onAuthStateChange((event,session)=>{
       if(!active) return
       if(event==='SIGNED_OUT') {
@@ -129,6 +151,10 @@ export default function App() {
         setUser(null)
         setConflict(null)
         setSyncStatus('guest')
+        if(getLocalOwner()!=='guest') {
+          setLocalOwner('guest')
+          setState(loadGuestSnapshot())
+        }
       } else if(session) {
         void hydrateSession(session)
       }
@@ -158,24 +184,31 @@ export default function App() {
 
   const handleMissionsNext=()=>{
     go({phase:'distractions'})
-    if(user) {
-      setSyncStatus('syncing')
-      pendingMissionSyncRef.current=syncDayMissions(user.id,state.day,state.selected,state.assignments).then(res=>{
-        setSyncStatus(res.ok?'synced':'error')
-        if(!res.ok) setSyncError(formatActionError(res.error))
-      })
-    }
   }
 
   const beginBattle=()=>{
     const next=state.selected.find(i=>!state.completed.includes(i))
     if(next===undefined) return
     if(user) {
+      if(actionBusyRef.current) return
+      actionBusyRef.current=true
       setSyncStatus('syncing')
-      pendingMissionSyncRef.current=syncDayMissions(user.id,state.day,state.selected,state.assignments).then(res=>{
-        setSyncStatus(res.ok?'synced':'error')
-        if(!res.ok) setSyncError(formatActionError(res.error))
-      })
+      setSyncError('')
+      const sync=syncDayMissions(user.id,state.day,state.selected,state.assignments)
+      pendingMissionSyncRef.current=sync
+      void sync.then(res=>{
+        if(!res.ok) {
+          setSyncStatus('error')
+          setSyncError(formatActionError(res.error))
+          return
+        }
+        setSyncStatus('synced')
+        go({phase:'battle',active:next})
+      }).catch(()=>{
+        setSyncStatus('error')
+        setSyncError('Could not save missions. Please try again.')
+      }).finally(()=>{actionBusyRef.current=false})
+      return
     }
     go({phase:'battle',active:next})
   }
@@ -403,51 +436,71 @@ export default function App() {
   const handleSignIn=async(email:string,password:string)=>{
     if(!supabase) return
     setAuthBusy(true); setAuthMessage('')
-    const {data,error}=await supabase.auth.signInWithPassword({email,password})
-    setAuthBusy(false)
-    if(error) { setAuthMessage(error.message); return }
-    if(data.session) {
-      await hydrateSession(data.session)
-      setAuthOpen(false)
+    try {
+      const {data,error}=await supabase.auth.signInWithPassword({email,password})
+      if(error) { setAuthMessage(error.message); return }
+      if(data.session) {
+        await hydrateSession(data.session)
+        setAuthOpen(false)
+      }
+    } catch {
+      setAuthMessage('Sign in is unavailable. Please try again.')
+    } finally {
+      setAuthBusy(false)
     }
   }
 
   const handleSignUp=async(email:string,password:string)=>{
     if(!supabase) return
     setAuthBusy(true); setAuthMessage('')
-    const {data,error}=await supabase.auth.signUp({email,password})
-    setAuthBusy(false)
-    if(error) { setAuthMessage(error.message); return }
-    if(data.session) {
-      await hydrateSession(data.session)
-      setAuthOpen(false)
-    } else {
-      setAuthMessage('Account created. Check your email to confirm, then sign in.')
+    try {
+      const {data,error}=await supabase.auth.signUp({email,password})
+      if(error) { setAuthMessage(error.message); return }
+      if(data.session) {
+        await hydrateSession(data.session)
+        setAuthOpen(false)
+      } else {
+        setAuthMessage('Account created. Check your email to confirm, then sign in.')
+      }
+    } catch {
+      setAuthMessage('Account creation is unavailable. Please try again.')
+    } finally {
+      setAuthBusy(false)
     }
   }
 
   const handleSignOut=async()=>{
     if(!supabase) return
     setAuthBusy(true)
-    await supabase.auth.signOut()
-    handledUserRef.current=null
-    setUser(null)
-    setConflict(null)
-    setLocalOwner('guest')
-    setState({...initialState})
-    setSyncStatus('guest')
-    setAuthMessage('')
-    setSyncError('')
-    setAuthBusy(false)
-    setAuthOpen(false)
-    setView('game')
+    try {
+      const {error}=await supabase.auth.signOut()
+      if(error) { setAuthMessage(error.message); return }
+      handledUserRef.current=null
+      setUser(null)
+      setConflict(null)
+      setLocalOwner('guest')
+      setState(loadGuestSnapshot())
+      setSyncStatus('guest')
+      setAuthMessage('')
+      setSyncError('')
+      setAuthOpen(false)
+      setView('game')
+    } catch {
+      setAuthMessage('Sign out is unavailable. Please try again.')
+    } finally {
+      setAuthBusy(false)
+    }
   }
 
   const handleResolveConflict=async(choice:'keep_account'|'migrate_guest'|'stay_guest')=>{
     if(!conflict) return
     setAuthBusy(true); setAuthMessage('')
+    try {
     if(choice==='stay_guest') {
-      if(supabase) await supabase.auth.signOut()
+      if(supabase) {
+        const {error}=await supabase.auth.signOut()
+        if(error) {setAuthMessage(error.message); return}
+      }
       handledUserRef.current=null
       setUser(null)
       setLocalOwner('guest')
@@ -475,11 +528,17 @@ export default function App() {
     }
     const refreshed=await fetchCloudState(conflict.userId,conflict.localState)
     setLocalOwner(conflict.userId)
-    setState(refreshed.state)
+    setState(refreshed.error?conflict.localState:refreshed.state)
     setConflict(null)
     setSyncStatus(refreshed.error?'error':'synced')
+    if(refreshed.error) setSyncError('The account save could not be refreshed. Your local backup was kept.')
     setAuthBusy(false)
     setAuthOpen(false)
+    } catch {
+      setAuthMessage('Could not finish the save selection. Please try again.')
+    } finally {
+      setAuthBusy(false)
+    }
   }
 
   const nav=(next:'map'|'store')=>{setView(next);if(sound) tone()}
